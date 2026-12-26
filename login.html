@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Sign in | Project Ledger</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { min-height: 100vh; margin: 0; display: grid; place-items: center; padding: 20px; background: #f6f7fb; color: #202638; font: 15px system-ui, sans-serif; }
+    main { width: min(100%, 390px); padding: 28px; border: 1px solid #e7e9f1; border-radius: 14px; background: #fff; box-shadow: 0 8px 26px #15203b0a; }
+    .brand { color: #5145d8; font-weight: 720; margin: 0 0 12px; }
+    h1 { margin: 0 0 19px; font-size: 26px; letter-spacing: -.035em; }
+    form { display: grid; gap: 15px; }
+    label { display: grid; gap: 6px; font-weight: 600; }
+    input, button { min-height: 42px; border-radius: 8px; padding: 8px 11px; font: inherit; }
+    input { width: 100%; color: #202638; border: 1px solid #dce0eb; }
+    button { border: 0; background: #5145d8; color: white; font-weight: 650; cursor: pointer; }
+    button:hover { background: #4235bb; }
+    :focus-visible { outline: 2px solid #695df1; outline-offset: 2px; }
+    .error { color: #a5273a; margin: 0 0 14px; }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="brand">Project Ledger</p>
+    <h1>Sign in</h1>
+    <!-- SIGN_IN_ERROR -->
+    <form action="/login" method="post">
+      <label>User ID <input name="username" autocomplete="username" required maxlength="100"></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
+      <button type="submit">Sign in</button>
+    </form>
+  </main>
+</body>
+</html>
