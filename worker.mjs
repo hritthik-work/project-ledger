@@ -89,7 +89,7 @@ export default {
     if (!protectedPaths.has(pathname) && pathname !== '/login' && pathname !== '/logout') {
       return send(head ? null : 'Page not found.', 404);
     }
-    if (!env.LEDGER_USER || (env.LEDGER_PASSWORD?.length ?? 0) < 16 || (env.LEDGER_SESSION_KEY?.length ?? 0) < 32) {
+    if (!env.LEDGER_USER || !env.LEDGER_PASSWORD || (env.LEDGER_SESSION_KEY?.length ?? 0) < 32) {
       return send(head ? null : 'Ledger sign-in is being configured.', 503);
     }
     if (post && request.headers.get('Origin') !== origin) return send('Forbidden.', 403);

@@ -5,7 +5,7 @@ import worker from './dist/server/index.js';
 const base = 'https://ledger.example';
 const env = {
   LEDGER_USER: 'test-user',
-  LEDGER_PASSWORD: 'only-for-worker-tests',
+  LEDGER_PASSWORD: 'short',
   LEDGER_SESSION_KEY: 'independent-test-session-key-123456789',
 };
 const fetch = (path, options, bindings = env) => worker.fetch(new Request(base + path, options), bindings);
@@ -17,6 +17,7 @@ const post = (path, values, headers = {}) => fetch(path, {
 
 test('requires credentials on every ledger route and fails closed without configuration', async () => {
   assert.equal((await fetch('/', {}, {})).status, 503);
+  assert.equal((await fetch('/', {}, { ...env, LEDGER_PASSWORD: '' })).status, 503);
   assert.equal((await fetch('/')).headers.get('Location'), '/login');
   assert.equal((await fetch('/app.js')).status, 401);
   assert.equal((await fetch('/styles.css', { method: 'HEAD' })).status, 401);
