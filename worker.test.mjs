@@ -1,72 +1,64 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import worker from './dist/server/index.js';
+import { readLedger, SaveConflict, writeLedger } from './cloud.js';
 
-const base = 'https://ledger.example';
 const env = {
-  LEDGER_USER: 'test-user',
-  LEDGER_PASSWORD: 'short',
-  LEDGER_SESSION_KEY: 'independent-test-session-key-123456789',
+  SUPABASE_URL: 'https://ledger-test.supabase.co',
+  SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture',
 };
-const fetch = (path, options, bindings = env) => worker.fetch(new Request(base + path, options), bindings);
-const post = (path, values, headers = {}) => fetch(path, {
-  method: 'POST',
-  headers: { Origin: base, ...headers },
-  body: new URLSearchParams(values),
-});
+const request = (path, options, bindings = env) => worker.fetch(new Request('https://ledger.example' + path, options), bindings);
 
-test('requires credentials on every ledger route and fails closed without configuration', async () => {
-  assert.equal((await fetch('/', {}, {})).status, 503);
-  assert.equal((await fetch('/', {}, { ...env, LEDGER_PASSWORD: '' })).status, 503);
-  assert.equal((await fetch('/')).headers.get('Location'), '/login');
-  assert.equal((await fetch('/app.js')).status, 401);
-  assert.equal((await fetch('/styles.css', { method: 'HEAD' })).status, 401);
-  assert.equal((await fetch('/.openai/hosting.json')).status, 404);
-  const login = await fetch('/login');
-  assert.equal(login.status, 200);
-  assert.match(await login.text(), /autocomplete="current-password"/);
-  assert.match(login.headers.get('Cache-Control'), /no-store/);
-  assert.equal(login.headers.get('Referrer-Policy'), 'same-origin');
-});
-
-test('rejects invalid credentials, oversized forms, and cross-origin posts', async () => {
-  const response = await post('/login', { username: env.LEDGER_USER, password: 'wrong' });
-  assert.equal(response.status, 401);
-  assert.equal(response.headers.get('Set-Cookie'), null);
-  assert.equal((await post('/login', { username: 'a'.repeat(5000) })).status, 401);
-  assert.equal((await post('/login', { username: env.LEDGER_USER, password: env.LEDGER_PASSWORD }, { Origin: 'https://other.example' })).status, 403);
-  assert.equal((await fetch('/logout')).status, 405);
-});
-
-test('issues a secure session for valid credentials and rejects a forged cookie', async () => {
-  const response = await post('/login', { username: env.LEDGER_USER, password: env.LEDGER_PASSWORD });
-  assert.equal(response.status, 303);
-  const cookie = response.headers.get('Set-Cookie');
-  assert.match(cookie, /HttpOnly; Secure; SameSite=Lax/);
-  const token = cookie.split(';')[0];
-  const successful = await fetch('/', { headers: { Cookie: token } });
-  assert.equal(successful.status, 200);
-  assert.match(await successful.text(), /<title>Project Ledger<\/title>/);
-  const source = await fetch('/app.js', { headers: { Cookie: token } });
-  assert.equal(source.status, 200);
-  const script = await source.text();
-  assert.match(script, /My project/);
-  assert.match(script, /name: 'My project', currency: 'INR', sections: \[\]/);
-  const malformed = token.replace(/\.[a-zA-Z0-9_-]+$/, '.' + 'A'.repeat(43));
-  assert.equal((await fetch('/', { headers: { Cookie: malformed } })).headers.get('Location'), '/login');
-  assert.equal((await fetch('/', { headers: { Cookie: token } }, { ...env, LEDGER_SESSION_KEY: 'rotated-verify-key-12345678901234567890' })).headers.get('Location'), '/login');
-  const signout = await post('/logout', {}, { Cookie: token });
-  assert.match(signout.headers.get('Set-Cookie'), /^__Host-ledger_session=; Path=\/; Max-Age=0/);
-});
-
-test('rejects a correctly signed session after expiry', async () => {
-  const originalNow = Date.now;
-  const created = await post('/login', { username: env.LEDGER_USER, password: env.LEDGER_PASSWORD });
-  const token = created.headers.get('Set-Cookie').split(';')[0];
-  Date.now = () => originalNow() + 9 * 60 * 60 * 1000;
-  try {
-    assert.equal((await fetch('/', { headers: { Cookie: token } })).headers.get('Location'), '/login');
-  } finally {
-    Date.now = originalNow;
+test('serves only the public configuration and bundles with a limited connection policy', async () => {
+  const config = await request('/config.json', {}, { ...env, LEDGER_PASSWORD: 'unused' });
+  assert.deepEqual(await config.json(), { url: env.SUPABASE_URL, key: env.SUPABASE_PUBLISHABLE_KEY });
+  assert.match(config.headers.get('Content-Security-Policy'), /connect-src 'self' https:\/\/ledger-test\.supabase\.co/);
+  assert.match(config.headers.get('Cache-Control'), /no-store/);
+  for (const path of ['/', '/login', '/login.js', '/app.js', '/cloud.js', '/styles.css']) {
+    const response = await request(path);
+    assert.equal(response.status, 200);
+    assert.ok((await response.text()).length > 0);
   }
+  const login = await request('/login');
+  assert.match(await login.text(), /name="email"/);
+});
+
+test('refuses legacy sign-in, unconfigured hosting and secret configuration values', async () => {
+  assert.equal((await request('/login', { method: 'POST' })).status, 405);
+  assert.equal((await request('/logout')).status, 404);
+  assert.equal((await request('/.env')).status, 404);
+  assert.equal((await request('/', {}, {})).status, 503);
+  assert.equal((await request('/config.json', {}, { ...env, SUPABASE_PUBLISHABLE_KEY: 'sb_secret_fixture' })).status, 503);
+  assert.equal((await request('/', {}, { ...env, SUPABASE_URL: 'https://example.org/path' })).status, 503);
+});
+
+function fakeTable(result) {
+  const calls = [];
+  const query = {};
+  for (const method of ['from', 'insert', 'update', 'select', 'eq']) {
+    query[method] = (...args) => { calls.push([method, ...args]); return query; };
+  }
+  query.maybeSingle = async () => result;
+  return { calls, query };
+}
+
+test('creates a document once and writes subsequent changes against the expected revision', async () => {
+  const document = { activeProject: 'abc', projects: [{ id: 'abc' }] };
+  const create = fakeTable({ data: { revision: 1 } });
+  assert.equal(await writeLedger(create.query, null, document), 1);
+  assert.deepEqual(create.calls, [['from', 'ledger_documents'], ['insert', { document }], ['select', 'revision']]);
+  const update = fakeTable({ data: { revision: 4 } });
+  assert.equal(await writeLedger(update.query, 3, document), 4);
+  assert.deepEqual(update.calls, [
+    ['from', 'ledger_documents'], ['update', { revision: 4, document }], ['eq', 'revision', 3], ['select', 'revision'],
+  ]);
+  const read = fakeTable({ data: { revision: 4, document } });
+  assert.deepEqual(await readLedger(read.query), { revision: 4, document });
+});
+
+test('reports duplicate imports and stale edits as conflicts', async () => {
+  const stale = fakeTable({ data: null, error: null });
+  await assert.rejects(() => writeLedger(stale.query, 3, {}), SaveConflict);
+  const duplicate = fakeTable({ data: null, error: { code: '23505' } });
+  await assert.rejects(() => writeLedger(duplicate.query, null, {}), SaveConflict);
 });

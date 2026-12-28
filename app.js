@@ -1,4 +1,4 @@
-'use strict';
+import { getClient, hasAccess, readLedger, SaveConflict, writeLedger } from './cloud.js';
 
 const icons = {
   logo: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 3v18m4-13h4m-4 4h4m-4 4h2"/>',
@@ -48,8 +48,12 @@ const notice = document.querySelector('#notice');
 let noticeTimer;
 let menuOpen = false;
 let filters = { query: '', section: '', method: '' };
-let storageUnavailable = false;
+let client;
+let data;
+let revision = null;
+let saving = false;
 let refreshAfterEditor = false;
+let unimportedLedger;
 
 function starterData() {
   return {
@@ -58,35 +62,87 @@ function starterData() {
   };
 }
 
-function loadData() {
+function validLedger(document) {
+  const text = (value, max) => typeof value === 'string' && value.length <= max;
+  const items = (value, valid) => Array.isArray(value) && value.every(valid);
+  const id = (value) => typeof value === 'string' && /^[a-z0-9-]{1,80}$/.test(value);
+  const amount = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 999999999999;
+  const entry = (item) => item && id(item.id) && typeof item.date === 'string'
+    && /^\d{4}-\d{2}-\d{2}$/.test(item.date) && Number.isFinite(Date.parse(item.date))
+    && text(item.memo, 500) && (item.type === 'note' || (item.type === 'payment'
+      && amount(item.amount) && item.amount > 0 && text(item.payee, 90) && text(item.method, 60)));
+  const task = (item) => item && id(item.id) && text(item.name, 160) && typeof item.done === 'boolean';
+  const section = (item) => item && id(item.id) && text(item.name, 90)
+    && (item.agreed === null || amount(item.agreed)) && Object.hasOwn(icons, item.icon)
+    && sectionColors.includes(item.color) && items(item.entries, entry) && items(item.tasks, task);
+  return document && id(document.activeProject) && items(document.projects, (item) => item
+    && id(item.id) && text(item.name, 90) && Object.hasOwn(currencies, item.currency) && items(item.sections, section))
+    && document.projects.some((item) => item.id === document.activeProject);
+}
+
+function legacyLedger() {
   try {
-    const saved = localStorage.getItem(storageKey);
-    if (saved) {
-      const data = JSON.parse(saved);
-      if (Array.isArray(data.projects) && data.projects.length) return data;
-      throw new Error('Invalid ledger');
-    }
-    const data = starterData();
-    localStorage.setItem(storageKey, JSON.stringify(data));
-    return data;
+    const snapshot = JSON.parse(localStorage.getItem(storageKey));
+    if (validLedger(snapshot) && snapshot.projects.some((item) =>
+      item.id !== 'first-project' || item.name !== 'My project' || item.sections.length)) return snapshot;
   } catch {
-    storageUnavailable = true;
-    return starterData();
+    // The cloud ledger works when local data is unavailable.
+  }
+  return null;
+}
+
+function useCloudSnapshot(snapshot) {
+  if (snapshot && !validLedger(snapshot.document)) throw new Error('The saved ledger could not be read.');
+  data = snapshot?.document ?? starterData();
+  revision = snapshot?.revision ?? null;
+}
+
+async function refreshLedger() {
+  if (!data || editor.open || saving) return;
+  const before = revision;
+  const snapshot = await readLedger(client);
+  if (editor.open || saving || revision !== before || (snapshot?.revision ?? null) === before) return;
+  useCloudSnapshot(snapshot);
+  render();
+}
+
+async function save(change) {
+  if (saving) throw new Error('A save is already in progress.');
+  if (refreshAfterEditor) throw new SaveConflict();
+  saving = true;
+  try {
+    const updated = structuredClone(data);
+    change(updated);
+    revision = await writeLedger(client, revision, updated);
+    data = updated;
+  } catch (error) {
+    if (error instanceof SaveConflict) refreshAfterEditor = true;
+    throw error;
+  } finally {
+    saving = false;
   }
 }
 
-let data = loadData();
-
-function save(change) {
-  if (storageUnavailable) throw new Error('Browser storage is unavailable. Reopen the ledger with browser storage enabled to save changes.');
-  const updated = structuredClone(data);
-  change(updated);
+async function importLegacy() {
+  if (revision !== null || !unimportedLedger) return;
+  if (!window.confirm('Copy this browser’s ledger into your empty cloud ledger?')) return;
   try {
-    localStorage.setItem(storageKey, JSON.stringify(updated));
-  } catch {
-    throw new Error('The change could not be saved in this browser. Check the available storage and try again.');
+    await save((updated) => Object.assign(updated, unimportedLedger));
+    navigate(currentView().project);
+    showNotice('Ledger imported.');
+  } catch (error) {
+    if (error instanceof SaveConflict) await reloadAfterConflict();
+    showNotice(error.message);
   }
-  data = updated;
+}
+
+async function reloadAfterConflict() {
+  try {
+    await refreshLedger();
+    refreshAfterEditor = false;
+  } catch {
+    showNotice('Could not refresh the ledger. Reload the page to try again.');
+  }
 }
 
 function showNotice(message) {
@@ -208,7 +264,7 @@ function sidebar(project, page, section) {
         ${project.sections.length ? '' : '<span class="nav-empty">No sections yet</span>'}
       </nav>
     </div>
-    <div class="sidebar-footer">${icon('device', 17)}<span>${storageUnavailable ? 'Storage unavailable' : 'Saved on this device'}</span><form class="sign-out" method="post" action="/logout"><button type="submit">Sign out</button></form></div>
+    <div class="sidebar-footer">${icon('device', 17)}<span>Synced with Supabase</span><div class="sign-out"><button type="button" data-action="sign-out">Sign out</button></div></div>
   </aside>`;
 }
 
@@ -399,9 +455,13 @@ function sectionView(project, section) {
 function render() {
   const { project, section, page } = currentView();
   document.title = `${section?.name || (page === 'overview' ? project.name : 'Transactions')} | Project Ledger`;
+  const importOption = revision === null && unimportedLedger ? `<div class="import-ledger panel">
+    <p>This browser has a ledger you can copy to your cloud account.</p>
+    ${action('Import from this browser', 'import', '', 'secondary')}
+  </div>` : '';
   const content = page === 'section' ? sectionView(project, section) : page === 'transactions' ? transactions(project) : overview(project);
   root.innerHTML = `${sidebar(project, page, section)}${menuOpen ? '<button class="sidebar-scrim" type="button" data-action="menu" aria-label="Close navigation"></button>' : ''}
-    <div class="workspace">${header(project, page, section)}<main id="main" tabindex="-1">${content}</main></div>`;
+    <div class="workspace">${header(project, page, section)}<main id="main" tabindex="-1">${importOption}${content}</main></div>`;
 }
 
 function field(label, control, full = false) {
@@ -444,15 +504,21 @@ function showEditor(title, fields, submitLabel, commit, remove) {
   </form>`;
   const form = editor.querySelector('form');
   const error = editor.querySelector('.form-error');
-  const run = (operation) => {
+  const run = async (operation) => {
+    const controls = [...form.querySelectorAll('button')];
+    if (saving) return;
+    controls.forEach((button) => { button.disabled = true; });
+    error.hidden = true;
     try {
-      const message = operation();
+      const message = await operation();
       editor.close();
       render();
       showNotice(message);
     } catch (failure) {
       error.textContent = failure.message;
       error.hidden = false;
+    } finally {
+      controls.forEach((button) => { button.disabled = false; });
     }
   };
   form.addEventListener('submit', (event) => {
@@ -468,11 +534,11 @@ function showEditor(title, fields, submitLabel, commit, remove) {
 }
 
 function updateProject(project, change) {
-  save((updated) => change(updated.projects.find(({ id }) => id === project.id)));
+  return save((updated) => change(updated.projects.find(({ id }) => id === project.id)));
 }
 
 function updateSection(project, section, change) {
-  updateProject(project, (updated) => change(updated.sections.find(({ id }) => id === section.id)));
+  return updateProject(project, (updated) => change(updated.sections.find(({ id }) => id === section.id)));
 }
 
 function projectEditor(project) {
@@ -483,14 +549,14 @@ function projectEditor(project) {
   showEditor(editing ? 'Edit project' : 'New project',
     field('Project name', input('name', project?.name, 'required maxlength="90" placeholder="Home Renovation"'), true)
     + (editing ? '' : field('Currency', `<select name="currency">${choices}</select>`, true)),
-    editing ? 'Save changes' : 'Create project', (form) => {
+    editing ? 'Save changes' : 'Create project', async (form) => {
       const name = requiredText(form, 'name', 'a project name');
       if (editing) {
-        updateProject(project, (updated) => { updated.name = name; });
+        await updateProject(project, (updated) => { updated.name = name; });
         return 'Project updated.';
       }
       const created = { id: newId(), name, currency: form.get('currency'), sections: [] };
-      save((updated) => {
+      await save((updated) => {
         updated.projects.push(created);
         updated.activeProject = created.id;
       });
@@ -504,19 +570,19 @@ function sectionEditor(project, section) {
   showEditor(editing ? 'Edit section' : 'New section',
     field('Section name', input('name', section?.name, 'required maxlength="90" placeholder="Bathroom"'), true)
     + field(`Agreed amount (${project.currency}) <small>Optional</small>`, amountInput(section?.agreed), true),
-    editing ? 'Save changes' : 'Create section', (form) => {
+    editing ? 'Save changes' : 'Create section', async (form) => {
       const name = requiredText(form, 'name', 'a section name');
       const amount = cleaned(form, 'amount');
       const agreed = amount ? Math.round(Number(amount) * 100) : null;
       if (editing) {
-        updateSection(project, section, (updated) => Object.assign(updated, { name, agreed }));
+        await updateSection(project, section, (updated) => Object.assign(updated, { name, agreed }));
         return 'Section updated.';
       }
       const created = {
         id: newId(), name, agreed, icon: 'folder', color: sectionColors[project.sections.length % sectionColors.length],
         entries: [], tasks: [],
       };
-      updateProject(project, (updated) => { updated.sections.push(created); });
+      await updateProject(project, (updated) => { updated.sections.push(created); });
       navigate(project, 'section/' + created.id);
       return 'Section created.';
     });
@@ -538,13 +604,13 @@ function paymentEditor(project, section, entry) {
     + field('Payment method <small>Optional</small>', input('method', entry?.method, 'list="payment-methods" maxlength="60" placeholder="Cash, UPI, bank transfer…"'))
     + `<datalist id="payment-methods">${methods.map((method) => `<option value="${escapeHtml(method)}"></option>`).join('')}</datalist>`
     + field('Note <small>Optional</small>', `<textarea name="memo" maxlength="500" rows="3" placeholder="What was this payment for?">${escapeHtml(entry?.memo)}</textarea>`, true),
-    entry ? 'Save changes' : 'Save payment', (form) => {
+    entry ? 'Save changes' : 'Save payment', async (form) => {
       const targetId = form.get('section');
       const payment = {
         id: entry?.id || newId(), type: 'payment', date: entryDate(form), amount: Math.round(Number(form.get('amount')) * 100),
         payee: cleaned(form, 'payee'), method: cleaned(form, 'method'), memo: cleaned(form, 'memo'),
       };
-      updateProject(project, (updated) => {
+      await updateProject(project, (updated) => {
         const target = updated.sections.find(({ id }) => id === targetId);
         if (!target) throw new Error('Choose a section.');
         if (entry && target.id === section.id) {
@@ -560,8 +626,8 @@ function paymentEditor(project, section, entry) {
         }
       });
       return entry ? 'Payment updated.' : 'Payment recorded.';
-    }, entry && (() => {
-      updateSection(project, section, (updated) => { updated.entries = updated.entries.filter(({ id }) => id !== entry.id); });
+    }, entry && (async () => {
+      await updateSection(project, section, (updated) => { updated.entries = updated.entries.filter(({ id }) => id !== entry.id); });
       return 'Payment deleted.';
     }));
 }
@@ -570,15 +636,15 @@ function noteEditor(project, section, entry) {
   showEditor(entry ? 'Edit work note' : 'Add work note',
     field('Date', input('date', entry?.date || today(), 'type="date" required'), true)
     + field('Note', `<textarea name="memo" required maxlength="500" rows="4" placeholder="What happened?">${escapeHtml(entry?.memo)}</textarea>`, true),
-    entry ? 'Save changes' : 'Save note', (form) => {
+    entry ? 'Save changes' : 'Save note', async (form) => {
       const note = { id: entry?.id || newId(), type: 'note', date: entryDate(form), memo: requiredText(form, 'memo', 'a note') };
-      updateSection(project, section, (updated) => {
+      await updateSection(project, section, (updated) => {
         if (entry) updated.entries = updated.entries.map((item) => item.id === entry.id ? note : item);
         else updated.entries.push(note);
       });
       return entry ? 'Note updated.' : 'Note added.';
-    }, entry && (() => {
-      updateSection(project, section, (updated) => { updated.entries = updated.entries.filter(({ id }) => id !== entry.id); });
+    }, entry && (async () => {
+      await updateSection(project, section, (updated) => { updated.entries = updated.entries.filter(({ id }) => id !== entry.id); });
       return 'Note deleted.';
     }));
 }
@@ -586,17 +652,27 @@ function noteEditor(project, section, entry) {
 function taskEditor(project, section, task) {
   showEditor(task ? 'Edit task' : 'Add task',
     field('Task', input('name', task?.name, 'required maxlength="160" placeholder="What needs doing?"'), true),
-    task ? 'Save changes' : 'Add task', (form) => {
+    task ? 'Save changes' : 'Add task', async (form) => {
       const name = requiredText(form, 'name', 'a task');
-      updateSection(project, section, (updated) => {
+      await updateSection(project, section, (updated) => {
         if (task) updated.tasks.find(({ id }) => id === task.id).name = name;
         else updated.tasks.push({ id: newId(), name, done: false });
       });
       return task ? 'Task updated.' : 'Task added.';
-    }, task && (() => {
-      updateSection(project, section, (updated) => { updated.tasks = updated.tasks.filter(({ id }) => id !== task.id); });
+    }, task && (async () => {
+      await updateSection(project, section, (updated) => { updated.tasks = updated.tasks.filter(({ id }) => id !== task.id); });
       return 'Task deleted.';
     }));
+}
+
+async function signOut(button) {
+  button.disabled = true;
+  const { error } = await client.auth.signOut({ scope: 'local' });
+  if (!error) location.replace('/login');
+  else {
+    button.disabled = false;
+    showNotice('Could not sign out. Try again.');
+  }
 }
 
 root.addEventListener('click', (event) => {
@@ -609,6 +685,7 @@ root.addEventListener('click', (event) => {
     }
     return;
   }
+  if (!data || saving) return;
   const { project } = currentView();
   const section = project.sections.find(({ id }) => id === button.dataset.section);
   const entry = section?.entries.find(({ id }) => id === button.dataset.entry);
@@ -618,6 +695,8 @@ root.addEventListener('click', (event) => {
       render();
       root.querySelector(menuOpen ? '.sidebar [aria-current="page"]' : '.mobile-menu').focus();
       break;
+    case 'sign-out': signOut(button); break;
+    case 'import': importLegacy(); break;
     case 'project': projectEditor(); break;
     case 'edit-project': projectEditor(project); break;
     case 'section': sectionEditor(project); break;
@@ -645,12 +724,12 @@ root.addEventListener('input', (event) => {
   if (event.target.dataset.filter === 'query') updateFilters(event.target);
 });
 
-root.addEventListener('change', (event) => {
+root.addEventListener('change', async (event) => {
   const element = event.target;
   if (element.id === 'project-picker') {
     try {
       const project = data.projects.find(({ id }) => id === element.value);
-      save((updated) => { updated.activeProject = project.id; });
+      data.activeProject = project.id;
       navigate(project);
     } catch (failure) {
       showNotice(failure.message);
@@ -661,19 +740,21 @@ root.addEventListener('change', (event) => {
   if (element.dataset.task) {
     const { project, section } = currentView();
     try {
-      updateSection(project, section, (updated) => {
+      await updateSection(project, section, (updated) => {
         updated.tasks.find(({ id }) => id === element.dataset.task).done = element.checked;
       });
       render();
       root.querySelector(`[data-task="${element.dataset.task}"]`).focus();
     } catch (failure) {
       element.checked = !element.checked;
+      if (failure instanceof SaveConflict) await reloadAfterConflict();
       showNotice(failure.message);
     }
   }
 });
 
 window.addEventListener('hashchange', () => {
+  if (!data) return;
   filters = { query: '', section: '', method: '' };
   menuOpen = false;
   render();
@@ -682,18 +763,33 @@ window.addEventListener('hashchange', () => {
   window.scrollTo(0, 0);
 });
 
-window.addEventListener('storage', (event) => {
-  if (event.key !== storageKey || !event.newValue) return;
-  data = loadData();
-  if (editor.open) refreshAfterEditor = true;
-  else render();
+window.addEventListener('focus', () => {
+  refreshLedger().catch((error) => showNotice(error.message));
+});
+editor.addEventListener('cancel', (event) => {
+  if (saving) event.preventDefault();
 });
 editor.addEventListener('close', () => {
-  if (!editor.open && refreshAfterEditor) {
-    refreshAfterEditor = false;
-    render();
-  }
+  if (refreshAfterEditor) reloadAfterConflict();
 });
 
-if (!location.hash) history.replaceState(null, '', url(currentView().project));
-render();
+async function start() {
+  client = await getClient();
+  const { data: { session } } = await client.auth.getSession();
+  if (!session || !await hasAccess(client)) {
+    location.replace('/login');
+    return;
+  }
+  client.auth.onAuthStateChange((event) => {
+    if (event === 'SIGNED_OUT') location.replace('/login');
+  });
+  useCloudSnapshot(await readLedger(client));
+  unimportedLedger = revision === null ? legacyLedger() : null;
+  if (!location.hash) history.replaceState(null, '', url(currentView().project));
+  render();
+}
+
+start().catch((error) => {
+  root.innerHTML = '<div class="connection-status"><p role="alert"></p><a class="text-link" href="/login">Return to sign-in</a></div>';
+  root.querySelector('p').textContent = error.message;
+});
