@@ -21,7 +21,7 @@ export async function hasAccess(client) {
 
 export class SaveConflict extends Error {
   constructor() {
-    super('Another device changed the ledger. Close this editor and reopen it to work from the latest version.');
+    super('Another device changed the ledger. Review the latest version and try again.');
   }
 }
 

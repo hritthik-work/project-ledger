@@ -515,7 +515,9 @@ function showEditor(title, fields, submitLabel, commit, remove) {
       render();
       showNotice(message);
     } catch (failure) {
-      error.textContent = failure.message;
+      error.textContent = failure instanceof SaveConflict
+        ? 'Another device changed the ledger. Close this editor and reopen it to work from the latest version.'
+        : failure.message;
       error.hidden = false;
     } finally {
       controls.forEach((button) => { button.disabled = false; });
