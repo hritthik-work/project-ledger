@@ -2,6 +2,8 @@
 
 The first release moves login and storage to Supabase while retaining the existing ledger views and calculations. The public app uses the project URL and publishable key. Supabase Auth handles password sign-in and session refresh. Row-level security checks the authenticated account against a private allowlist and gives it access only to its own document. Sign-ups and account administration stay in the Supabase dashboard.
 
+See [Database architecture](docs/DATABASE_ARCHITECTURE.md) for tables, ownership, and the save flow.
+
 ## Data and rollout
 
 1. Apply the development migration. Add a confirmed email user in Supabase Authentication and disable public sign-ups. Approve the user before testing the app.
