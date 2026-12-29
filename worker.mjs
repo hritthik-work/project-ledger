@@ -1,5 +1,6 @@
 const routes = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/signup', ['login.html', 'text/html; charset=utf-8']],
   ['/login', ['login.html', 'text/html; charset=utf-8']],
   ['/cloud.js', ['cloud.js', 'text/javascript; charset=utf-8']],
   ['/login.js', ['login.js', 'text/javascript; charset=utf-8']],
@@ -12,7 +13,7 @@ function configuration(env) {
     const url = new URL(env.SUPABASE_URL);
     if (url.protocol === 'https:' && url.href === url.origin + '/' &&
         /^sb_publishable_[a-zA-Z0-9_-]+$/.test(env.SUPABASE_PUBLISHABLE_KEY)) {
-      return { url: url.origin, key: env.SUPABASE_PUBLISHABLE_KEY };
+      return { url: url.origin, key: env.SUPABASE_PUBLISHABLE_KEY, signupEnabled: env.LEDGER_SIGNUP_ENABLED === 'true' };
     }
   } catch {
     // A deployment without valid public configuration cannot serve the app.
@@ -47,6 +48,9 @@ export default {
     }
     const config = configuration(env);
     if (!config) return send(head ? null : 'Ledger connection is being configured.', 503);
+    if (pathname === '/signup' && !config.signupEnabled) {
+      return send(null, 303, undefined, config.url, { Location: '/login' });
+    }
     if (pathname === '/config.json') {
       return send(head ? null : JSON.stringify(config), 200, 'application/json; charset=utf-8', config.url);
     }

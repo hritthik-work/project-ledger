@@ -2,10 +2,17 @@ import { createClient } from '@supabase/supabase-js';
 
 let connection;
 
+let configuration;
+
+export function getConfig() {
+  return configuration ??= fetch('/config.json').then((response) => {
+    if (!response.ok) throw new Error('The ledger connection is unavailable.');
+    return response.json();
+  });
+}
+
 async function connect() {
-  const response = await fetch('/config.json');
-  if (!response.ok) throw new Error('The ledger connection is unavailable.');
-  const { url, key } = await response.json();
+  const { url, key } = await getConfig();
   return createClient(url, key, { auth: { detectSessionInUrl: false } });
 }
 

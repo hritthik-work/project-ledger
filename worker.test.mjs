@@ -11,7 +11,7 @@ const request = (path, options, bindings = env) => worker.fetch(new Request('htt
 
 test('serves only the public configuration and bundles with a limited connection policy', async () => {
   const config = await request('/config.json', {}, { ...env, LEDGER_PASSWORD: 'unused' });
-  assert.deepEqual(await config.json(), { url: env.SUPABASE_URL, key: env.SUPABASE_PUBLISHABLE_KEY });
+  assert.deepEqual(await config.json(), { url: env.SUPABASE_URL, key: env.SUPABASE_PUBLISHABLE_KEY, signupEnabled: false });
   assert.match(config.headers.get('Content-Security-Policy'), /connect-src 'self' https:\/\/ledger-test\.supabase\.co/);
   assert.match(config.headers.get('Cache-Control'), /no-store/);
   for (const path of ['/', '/login', '/login.js', '/app.js', '/cloud.js', '/styles.css']) {
@@ -61,4 +61,15 @@ test('reports duplicate imports and stale edits as conflicts', async () => {
   await assert.rejects(() => writeLedger(stale.query, 3, {}), SaveConflict);
   const duplicate = fakeTable({ data: null, error: { code: '23505' } });
   await assert.rejects(() => writeLedger(duplicate.query, null, {}), SaveConflict);
+});
+
+test('serves signup only when it is enabled for this deployment', async () => {
+  const disabled = await request('/signup');
+  assert.equal(disabled.status, 303);
+  assert.equal(disabled.headers.get('Location'), '/login');
+  const enabled = { ...env, LEDGER_SIGNUP_ENABLED: 'true' };
+  assert.equal((await (await request('/config.json', {}, enabled)).json()).signupEnabled, true);
+  const page = await request('/signup', {}, enabled);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /\/login\.js/);
 });

@@ -18,6 +18,11 @@
     button { border: 0; background: #5145d8; color: white; font-weight: 650; cursor: pointer; }
     button:hover { background: #4235bb; }
     :focus-visible { outline: 2px solid #695df1; outline-offset: 2px; }
+    [hidden] { display: none !important; }
+    a { color: #4235bb; }
+    button:disabled { opacity: .65; cursor: wait; }
+    .auth-link { margin: 18px 0 0; }
+    .status { color: #364467; }
     .error { color: #a5273a; margin: 0 0 14px; }
   </style>
   <script type="module" src="/login.js"></script>
@@ -25,13 +30,15 @@
 <body>
   <main>
     <p class="brand">Project Ledger</p>
-    <h1>Sign in</h1>
+    <h1 id="auth-title">Sign in</h1>
     <p id="login-message" class="error" role="alert" hidden></p>
+    <p id="auth-status" class="status" role="status" hidden></p>
     <form action="/login" method="post">
       <label>Email <input name="email" type="email" autocomplete="username" required maxlength="254"></label>
       <label>Password <input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
       <button type="submit" disabled>Sign in</button>
     </form>
+    <p class="auth-link" hidden><a href="/signup">Create an account</a></p>
   </main>
 </body>
 </html>

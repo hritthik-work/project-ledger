@@ -27,3 +27,12 @@ on conflict do nothing;
 ```
 
 For local development, copy `.env.example` to `.env`, set the two values, run `npm ci`, then run `npm run dev` and open `http://127.0.0.1:3001`. In Sites, configure the same two variable names for the appropriate environment. Admin or service-role keys belong in neither the app nor its workflow.
+
+## Self-service account requests
+
+The signup screen accepts email and password. Email confirmation creates a Supabase identity. Administrators still approve ledger access through the allowlist above.
+
+- Configure custom SMTP in Supabase Auth before accepting signups from addresses outside the project team. The default sender only supports team addresses.
+- Keep **Confirm email** enabled and enable new user signups in Supabase. Add the exact app URL ending in `/login?confirmed=1` to the Auth redirect allowlist for each deployment that accepts signup.
+- Set `LEDGER_SIGNUP_ENABLED=true` on that deployment and redeploy. Leave it unset or false when signup should stay hidden. This switch controls the app screen. Supabase Auth settings control whether the Auth API accepts signup.
+- Verify email delivery and confirmation with an address you control before opening signup to users.
