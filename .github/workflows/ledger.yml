@@ -3,7 +3,7 @@ name: Ledger build
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 
 permissions:
@@ -17,11 +17,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+      - run: npm ci
       - run: npm test
       - name: Package the Sites build
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: tar -czf project-ledger.tar.gz .openai/hosting.json dist/server/index.js
       - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
-          name: project-ledger-sites-build
+          name: project-ledger-sites-build-production
           path: project-ledger.tar.gz
           if-no-files-found: error
